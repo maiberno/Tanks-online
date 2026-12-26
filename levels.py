@@ -51,3 +51,36 @@ LEVELS = [
     ['.............', '.BBWWS.......', '.B.WWS.......', '..FF.SS....FF', 'WW...S.......', '.............', '.......FF....', '.........BB..', '..WWFFS......', 'FFWWFWSS.....', 'FFF...SS.....', '.FF..........', '.............'],
     ['.............', '...B.....B...', 'I..IIIIIII..I', 'BB.IIIBIII.BB', 'IFBSBIBIBSBFI', 'I.IIIIIIIII.I', 'BFIBBIIIBBIFB', 'IIIBSBIBSBIII', 'IIIS.III.SIII', 'IIIBIIIIIBIII', 'IIIIIIIIIIIII', '..BSS...SSB..', '.............'],
 ]
+
+# 30 новых оригинальных арен. Детерминированные семена, гарантированные
+# проходы по краям, центру и между секторами; все препятствия вне проходов.
+def make_arena(number):
+    from random import Random
+    rng = Random(82931 + number * 997)
+    grid = [["." for _ in range(13)] for _ in range(13)]
+    style = number % 6
+    roads = {0, 6, 12}
+    side = rng.choice((3, 4))
+    roads.update((side, 12-side))
+    for y in range(1, 12):
+        for x in range(1, 12):
+            if x in roads or y in (4, 8):
+                if style == 4 and rng.random() < .35:
+                    grid[y][x] = "I"
+                continue
+            r = rng.random()
+            if style == 0: # складские кварталы
+                grid[y][x] = rng.choice("BBBS") if r < .64 else "."
+            elif style == 1: # водные каналы
+                grid[y][x] = "W" if y in (2, 3, 6, 7, 10) and r < .8 else rng.choice("BFF.")
+            elif style == 2: # лесные массивы
+                grid[y][x] = "F" if r < .48 else rng.choice("BBS..")
+            elif style == 3: # бастионы
+                grid[y][x] = "S" if (x+y)%3 == 0 and r < .7 else ("B" if r < .62 else ".")
+            elif style == 4: # полярный порт
+                grid[y][x] = rng.choice("IIIIIBSFW") if r < .85 else "."
+            else: # руины
+                grid[y][x] = rng.choice("BBSF..") if (x+y)%2 == 0 else rng.choice("..BF")
+    return ["".join(row) for row in grid]
+
+LEVELS.extend(make_arena(n) for n in range(51, 81))

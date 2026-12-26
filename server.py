@@ -112,9 +112,12 @@ def configure(room, key, value):
 
 async def push(slot, ws, message):
     try:
-        await ws.send_text(message)
+        await asyncio.wait_for(ws.send_text(message), timeout=.5)
     except Exception:
-        pass
+        try:
+            await asyncio.wait_for(ws.close(), timeout=.5)
+        except Exception:
+            pass
     finally:
         slot["busy"] = False
 
@@ -123,25 +126,38 @@ def broadcast(room):
     state = room.snapshot()
     meta = {k: state.pop(k) for k in ("p", "cfg", "unlocked", "record", "host")}
     tanks = {t.kind: t for t in room.tanks if not t.enemy}
+    events, effects = state.pop("e"), state.pop("fx")
     grid = "".join("".join(row) for row in room.map)
     for n in room.active():
         slot = room.slots[n]
         if slot["busy"]:  # медленный телефон не тормозит остальных
             continue
         out = dict(state)
-        full = dict(meta, save=sign(slot["id"], room.unlocked))
-        key = json.dumps(full)
+        if slot.get("event_run") != room.run:
+            slot.update(event_run=room.run, last_event=0, last_fx=0)
+        out["e"] = [e for e in events if e[0] > slot.get("last_event", 0)]
+        out["fx"] = [e for e in effects if e[0] > slot.get("last_fx", 0)]
+        if out["e"]:
+            slot["last_event"] = out["e"][-1][0]
+        if out["fx"]:
+            slot["last_fx"] = out["fx"][-1][0]
+        if slot.get("progress_lv") != room.unlocked:
+            slot.update(progress_lv=room.unlocked, progress_token=sign(slot["id"], room.unlocked))
+        full = dict(meta, save=slot["progress_token"])
+        key = json.dumps(full, separators=(",", ":"))
         if slot.get("meta") != key:  # редко меняющееся шлём только при изменении
             out.update(full)
             slot["meta"] = key
         if "ping" in slot:
             out["pong"] = slot.pop("ping")  # ровно один ответ на каждый ping
         tank = tanks.get(n)
+        out["sa"] = slot["shot_ack"]
         if tank:
-            out["me"] = [slot["ack"], tank.x, tank.y, tank.d, tank.slide, tank.id]
+            out["me"] = [slot["ack"], tank.x, tank.y, tank.d, tank.slide, tank.id,
+                         tank.cool, 3 if tank.boost else 2, 5.5 if tank.boost else 4]
         if slot["mv"] != room.mv:
             if slot.get("run") == room.run:  # тот же уровень: только разбитые кирпичи
-                out["md"] = [i for i, (a, b) in enumerate(zip(slot["grid"], grid)) if a != b]
+                out["md"] = [[i, b] for i, (a, b) in enumerate(zip(slot["grid"], grid)) if a != b]
             else:
                 out["map"] = grid
             slot.update(mv=room.mv, run=room.run, grid=grid)
@@ -160,8 +176,8 @@ async def ticker():
         for code, room in list(rooms.items()):
             try:
                 room.step()
-                # до 4 игроков 30 раз/с, больше 15 раз/с, в лобби 3 раза/с
-                if (len(room.active()) <= 4 or frame % 2 == 0) if room.started else frame % 10 == 0:
+                # 30 Гц до четырёх игроков, 20 Гц при 5–8, 5 Гц в лобби.
+                if (len(room.active()) <= 4 or frame % 3 != 0) if room.started else frame % 6 == 0:
                     broadcast(room)
                 status = room.status()
                 if status in ("over", "win") and not room.recorded:
@@ -249,8 +265,17 @@ async def socket(ws: WebSocket):
                 slot["ping"] = data.get("t") if isinstance(data.get("t"), (int, float)) else 0
             elif kind == "m":
                 seq, d = data.get("s"), data.get("d")
-                if type(seq) is int and d in (-1, 0, 1, 2, 3):
+                if (type(seq) is int and type(d) is int and -1 <= d <= 3
+                        and room.status() == "play" and data.get("run") == room.run
+                        and slot["seq"] < seq < 2**53):
+                    slot["seq"] = seq
                     slot["q"].append((seq, d))
+            elif kind == "shot":
+                seq = data.get("s")
+                if (type(seq) is int and slot["shot_seq"] < seq < 2**53
+                        and data.get("run") == room.run and room.status() == "play"):
+                    slot["shot_seq"] = seq
+                    slot["shots"].append(seq)
             elif kind == "input":
                 d = data.get("d")
                 slot["d"] = d if d in (0, 1, 2, 3) else -1
@@ -263,7 +288,7 @@ async def socket(ws: WebSocket):
                 continue
             elif kind == "cfg" and not room.started:
                 configure(room, data.get("key"), data.get("value"))
-                storage.save(code, room)
+                await asyncio.to_thread(storage.save, code, room)
             elif kind == "lobby":
                 room.started = False
                 room.load(room.level)
